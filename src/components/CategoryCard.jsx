@@ -1,5 +1,5 @@
 export default function CategoryCard({ category }) {
-  const { score, label, findings } = category;
+  const { score, label, findings, recommendations = [] } = category;
 
   const getColor = (s) => {
     if (s <= 40) return '#ff4444';
@@ -35,20 +35,38 @@ export default function CategoryCard({ category }) {
       {/* Findings */}
       <ul className="flex flex-col gap-1.5 mt-1">
         {findings.map((finding, i) => {
-          const isPositive = score > 40 && i < Math.ceil(findings.length / 2);
+          const text = typeof finding === 'string' ? finding : finding.text;
+          const isPass = typeof finding === 'string' ? (score > 40 && i < Math.ceil(findings.length / 2)) : finding.pass;
           return (
             <li key={i} className="flex items-start gap-2 text-xs text-[#999]">
               <span
                 className="mt-0.5 shrink-0 text-xs"
-                style={{ color: isPositive ? '#00ff88' : '#666' }}
+                style={{ color: isPass ? '#00ff88' : '#ff4444' }}
               >
-                {isPositive ? '\u2713' : '\u2717'}
+                {isPass ? '\u2713' : '\u2717'}
               </span>
-              <span>{finding}</span>
+              <span>{text}</span>
             </li>
           );
         })}
       </ul>
+
+      {/* Recommendations */}
+      {recommendations.length > 0 && (
+        <div className="mt-2 pt-3 border-t border-[#222]">
+          <p className="text-xs font-semibold text-[#ffbb33] uppercase tracking-wider mb-2">
+            How to fix
+          </p>
+          <ul className="flex flex-col gap-3">
+            {recommendations.map((rec, i) => (
+              <li key={i} className="flex items-start gap-2 text-xs text-[#bbb]">
+                <span className="mt-0.5 shrink-0 text-[#ffbb33]">&rarr;</span>
+                <span className="whitespace-pre-line">{rec}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }
