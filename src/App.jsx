@@ -1,8 +1,13 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import ScanForm from './components/ScanForm';
 import ScoreCircle from './components/ScoreCircle';
 import CategoryCard from './components/CategoryCard';
+import Auth from './components/Auth';
+import ScanHistory from './components/ScanHistory';
+import CompareView from './components/CompareView';
+import DownloadPackage from './components/DownloadPackage';
 import { calculateScore } from './lib/scorer';
+import { supabase } from './lib/supabase';
 
 function LoadingState({ progress }) {
   const steps = [
@@ -43,7 +48,7 @@ function LoadingState({ progress }) {
 }
 
 function GenerateLlmsButton({ crawlData }) {
-  const [state, setState] = useState('idle'); // idle | loading | done | error
+  const [state, setState] = useState('idle');
   const [generatedContent, setGeneratedContent] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -154,7 +159,6 @@ function Results({ results, url, crawlData }) {
 
   return (
     <div className="flex flex-col items-center gap-10 mt-12 w-full">
-      {/* Scanned URL */}
       <p className="text-sm text-[#666]">
         Results for{' '}
         <span className="text-[#999]" style={{ fontFamily: 'var(--mono)' }}>
@@ -162,11 +166,15 @@ function Results({ results, url, crawlData }) {
         </span>
       </p>
 
-      {/* Overall Score */}
       <ScoreCircle score={results.overall} />
 
-      {/* Generate llms.txt */}
-      <GenerateLlmsButton crawlData={crawlData} />
+      {/* Action buttons row */}
+      <div className="flex flex-wrap gap-3 justify-center">
+        <GenerateLlmsButton crawlData={crawlData} />
+      </div>
+
+      {/* Download Fix Package */}
+      <DownloadPackage crawlData={crawlData} results={results} url={url} />
 
       {/* Category Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 w-full max-w-5xl">
@@ -178,13 +186,84 @@ function Results({ results, url, crawlData }) {
   );
 }
 
+function NavBar({ user, currentView, onNavigate, onLogout }) {
+  return (
+    <nav className="w-full max-w-5xl mx-auto flex items-center justify-between mb-6 px-1">
+      <div className="flex gap-1">
+        {[
+          { key: 'scan', label: 'Scan' },
+          { key: 'compare', label: 'Compare' },
+          { key: 'history', label: 'History' },
+        ].map(({ key, label }) => (
+          <button
+            key={key}
+            onClick={() => onNavigate(key)}
+            className={`px-4 py-2 text-xs font-semibold rounded transition-colors uppercase tracking-wider ${
+              currentView === key
+                ? 'bg-[#00ff88]/10 text-[#00ff88] border border-[#00ff88]/30'
+                : 'text-[#666] hover:text-[#999]'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div className="flex items-center gap-3">
+        <span className="text-xs text-[#555] truncate max-w-[160px]" style={{ fontFamily: 'var(--mono)' }}>
+          {user.email}
+        </span>
+        <button
+          onClick={onLogout}
+          className="text-xs text-[#555] hover:text-[#ff4444] transition-colors"
+        >
+          Log out
+        </button>
+      </div>
+    </nav>
+  );
+}
+
 export default function App() {
+  const [user, setUser] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [currentView, setCurrentView] = useState('scan');
   const [isLoading, setIsLoading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [results, setResults] = useState(null);
   const [crawlData, setCrawlData] = useState(null);
   const [scannedUrl, setScannedUrl] = useState('');
   const [error, setError] = useState(null);
+
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      setUser(session?.user ?? null);
+      setAuthLoading(false);
+    });
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      setUser(session?.user ?? null);
+    });
+
+    return () => subscription.unsubscribe();
+  }, []);
+
+  const handleLogout = async () => {
+    await supabase.auth.signOut();
+    setUser(null);
+    setResults(null);
+    setCrawlData(null);
+    setCurrentView('scan');
+  };
+
+  const saveScan = async (url, score, resultsJson) => {
+    if (!user) return;
+    await supabase.from('scans').insert({
+      user_id: user.id,
+      url,
+      score,
+      results_json: resultsJson,
+    });
+  };
 
   const handleScan = async (url) => {
     setIsLoading(true);
@@ -194,7 +273,6 @@ export default function App() {
     setScannedUrl(url);
     setProgress(0);
 
-    // Simulate progress steps while waiting
     const progressInterval = setInterval(() => {
       setProgress((p) => (p < 5 ? p + 1 : p));
     }, 600);
@@ -215,12 +293,14 @@ export default function App() {
       clearInterval(progressInterval);
       setProgress(6);
 
-      // Brief pause to show "Calculating score" step completed
       await new Promise((r) => setTimeout(r, 400));
 
       const scored = calculateScore(data);
       setCrawlData(data);
       setResults(scored);
+
+      // Auto-save scan to database
+      saveScan(url, scored.overall, { crawlData: data, scored });
     } catch (err) {
       clearInterval(progressInterval);
       setError(err.message);
@@ -229,36 +309,84 @@ export default function App() {
     }
   };
 
+  const handleViewScan = (scan) => {
+    const saved = scan.results_json;
+    if (saved?.crawlData && saved?.scored) {
+      setCrawlData(saved.crawlData);
+      setResults(saved.scored);
+      setScannedUrl(scan.url);
+      setCurrentView('scan');
+    }
+  };
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-[#0a0a0a] flex items-center justify-center">
+        <div className="w-10 h-10 border-2 border-[#333] border-t-[#00ff88] rounded-full animate-spin" />
+      </div>
+    );
+  }
+
+  // Not logged in — show auth
+  if (!user) {
+    return (
+      <div className="min-h-screen bg-[#0a0a0a] px-4 py-16 flex flex-col items-center">
+        <div className="flex flex-col items-center gap-4 mb-10">
+          <h1
+            className="text-5xl md:text-6xl font-bold text-[#e0e0e0] tracking-tight"
+            style={{ fontFamily: 'var(--mono)' }}
+          >
+            <span className="text-[#00ff88]">8bit</span>AI
+          </h1>
+          <p className="text-[#666] text-lg">AI Visibility Score for any website</p>
+        </div>
+        <Auth />
+        <footer className="mt-auto pt-16 pb-6 text-center text-xs text-[#333]">
+          8bitAI &mdash; Open-source AI visibility scanner
+        </footer>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#0a0a0a] px-4 py-16 flex flex-col items-center">
       {/* Header */}
-      <div className="flex flex-col items-center gap-4 mb-10">
+      <div className="flex flex-col items-center gap-4 mb-6">
         <h1
-          className="text-5xl md:text-6xl font-bold text-[#e0e0e0] tracking-tight"
+          className="text-5xl md:text-6xl font-bold text-[#e0e0e0] tracking-tight cursor-pointer"
           style={{ fontFamily: 'var(--mono)' }}
+          onClick={() => { setCurrentView('scan'); setResults(null); setCrawlData(null); setError(null); }}
         >
           <span className="text-[#00ff88]">8bit</span>AI
         </h1>
         <p className="text-[#666] text-lg">AI Visibility Score for any website</p>
       </div>
 
-      {/* Scan Form */}
-      <ScanForm onScan={handleScan} isLoading={isLoading} />
+      <NavBar user={user} currentView={currentView} onNavigate={setCurrentView} onLogout={handleLogout} />
 
-      {/* Error */}
-      {error && (
-        <div className="mt-8 bg-[#1a0000] border border-[#ff4444]/30 rounded-lg px-5 py-3 text-[#ff4444] text-sm max-w-2xl">
-          {error}
-        </div>
+      {/* Scan View */}
+      {currentView === 'scan' && (
+        <>
+          <ScanForm onScan={handleScan} isLoading={isLoading} />
+
+          {error && (
+            <div className="mt-8 bg-[#1a0000] border border-[#ff4444]/30 rounded-lg px-5 py-3 text-[#ff4444] text-sm max-w-2xl">
+              {error}
+            </div>
+          )}
+
+          {isLoading && <LoadingState progress={progress} />}
+
+          {results && <Results results={results} url={scannedUrl} crawlData={crawlData} />}
+        </>
       )}
 
-      {/* Loading */}
-      {isLoading && <LoadingState progress={progress} />}
+      {/* Compare View */}
+      {currentView === 'compare' && <CompareView />}
 
-      {/* Results */}
-      {results && <Results results={results} url={scannedUrl} crawlData={crawlData} />}
+      {/* History View */}
+      {currentView === 'history' && <ScanHistory onViewScan={handleViewScan} />}
 
-      {/* Footer */}
       <footer className="mt-auto pt-16 pb-6 text-center text-xs text-[#333]">
         8bitAI &mdash; Open-source AI visibility scanner
       </footer>
